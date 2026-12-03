@@ -1,0 +1,438 @@
+blueprint:
+  name: Hue Wall Switch Module (RDM001/RDM004) – Zigbee2MQTT
+  description: |
+    Steuert ein Licht bzw. eine Lichtgruppe mit dem **Philips Hue Wall Switch Module** (RDM001 / RDM004) über **Zigbee2MQTT**.
+
+    **Unterstützte Entitäten**
+    - Moderne `event`-Entität (Z2M 2.x, ausgewertet wird das Attribut `event_type`)
+    - Legacy-Sensor `sensor.*_action` (Z2M-Legacy-Modus, ausgewertet wird der Zustand)
+    - Event-Namen `left_*` / `right_*` sowie ältere `button_1_*` / `button_2_*`
+
+    **Betriebsarten**
+    - **A – Kippschalter, Umschalten:** jeder Schaltvorgang toggelt das Licht. Z2M `device_mode`: `single_rocker` / `dual_rocker`.
+    - **A – Kippschalter, fest Ein/Aus:** Kontakt geschlossen = Ein, Kontakt offen = Aus (Licht folgt der Schalterstellung). Z2M `device_mode`: `single_pushbutton` / `dual_pushbutton`.
+    - **B – Taster, nur An/Aus:** kurzer Druck toggelt, langes Drücken wird ignoriert.
+    - **C – Taster, An/Aus + Dimmen:** kurzer Druck toggelt, Halten dimmt stufenlos bis zum Loslassen (wie deCONZ).
+
+    Für jede Taste des Moduls eine eigene Automation aus diesem Blueprint anlegen.
+  domain: automation
+  homeassistant:
+    min_version: 2025.4.0
+  input:
+    device_section:
+      name: Gerät & Ziel
+      icon: mdi:light-switch
+      input:
+        action_entity:
+          name: Action-Entität des Moduls
+          description: >-
+            Empfohlen: die Event-Entität aus Z2M 2.x (z. B. event.flur_schalter_action).
+            Im Z2M-Legacy-Modus alternativ die Sensor-Entität sensor.*_action.
+            Bitte nur EINE der beiden wählen, sonst würde jeder Tastendruck doppelt ausgewertet.
+          selector:
+            entity:
+              filter:
+                - integration: mqtt
+                  domain: event
+                - integration: mqtt
+                  domain: sensor
+        button:
+          name: Eingang / Taste
+          description: Welcher Eingang des Moduls soll diese Automation steuern?
+          default: "1"
+          selector:
+            select:
+              mode: dropdown
+              options:
+                - label: Taste 1 (Links / Input 1)
+                  value: "1"
+                - label: Taste 2 (Rechts / Input 2)
+                  value: "2"
+        light_entity:
+          name: Ziel-Licht oder Lichtgruppe
+          selector:
+            entity:
+              filter:
+                - domain: light
+
+    mode_section:
+      name: Betriebsart
+      icon: mdi:gesture-tap-button
+      input:
+        operating_mode:
+          name: Modus
+          description: >-
+            Achte darauf, dass der device_mode des Moduls in Zigbee2MQTT zur Betriebsart passt
+            (Rocker für "Kippschalter – Umschalten", Pushbutton für alle anderen Modi).
+          default: pushbutton_dim
+          selector:
+            select:
+              mode: list
+              options:
+                - label: "A – Kippschalter: bei jedem Schaltvorgang umschalten (toggle)"
+                  value: rocker_toggle
+                - label: "A – Kippschalter: fest Ein (Kontakt zu) / Aus (Kontakt offen)"
+                  value: rocker_fixed
+                - label: "B – Taster: kurz = An/Aus, lang = ignorieren"
+                  value: pushbutton_toggle
+                - label: "C – Taster: kurz = An/Aus, lang = Dimmen"
+                  value: pushbutton_dim
+
+    dim_section:
+      name: Dimmen (nur Modus C)
+      icon: mdi:brightness-6
+      collapsed: true
+      input:
+        step_pct:
+          name: Helligkeitsschritt pro Intervall
+          default: 10
+          selector:
+            number:
+              min: 1
+              max: 50
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        interval:
+          name: Intervall zwischen zwei Dimmschritten
+          description: Wie oft beim Halten ein neuer Helligkeitsschritt gesendet wird.
+          default: 0.4
+          selector:
+            number:
+              min: 0.2
+              max: 2
+              step: 0.1
+              unit_of_measurement: s
+              mode: slider
+        transition:
+          name: Übergangszeit (transition) pro Schritt
+          description: Für ein weiches Dimmen etwa gleich dem Intervall wählen.
+          default: 0.4
+          selector:
+            number:
+              min: 0
+              max: 2
+              step: 0.1
+              unit_of_measurement: s
+              mode: slider
+        min_pct:
+          name: Mindesthelligkeit
+          description: Unter diesen Wert wird nie gedimmt (das Licht geht beim Dimmen nie aus).
+          default: 2
+          selector:
+            number:
+              min: 1
+              max: 20
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        max_loops:
+          name: Sicherheits-Timeout (max. Dimmschritte)
+          description: >-
+            Die Dimm-Schleife endet spätestens nach so vielen Schritten, auch wenn das
+            Loslassen-Signal verloren geht. Maximale Dimmdauer = Schritte × Intervall.
+          default: 20
+          selector:
+            number:
+              min: 5
+              max: 60
+              step: 1
+              mode: slider
+        off_behavior:
+          name: Langes Drücken, wenn das Licht AUS ist
+          default: none
+          selector:
+            select:
+              mode: dropdown
+              options:
+                - label: Nichts tun (wie deCONZ)
+                  value: none
+                - label: Auf Mindesthelligkeit einschalten und hochdimmen
+                  value: min_up
+                - label: Mit letzter Helligkeit einschalten
+                  value: last
+                - label: Mit voller Helligkeit (100 %) einschalten
+                  value: full
+        remember_direction:
+          name: Dimm-Richtung merken (abwechselnd hoch/runter)
+          description: >-
+            Ein: Jedes lange Drücken dimmt in die Gegenrichtung des letzten Mals. Das braucht
+            den Helfer unten, weil Automationen zwischen zwei Läufen nichts behalten. Ohne Helfer
+            (oder wenn aus) wird die Richtung aus der aktuellen Helligkeit bestimmt:
+            unter 50 % hoch, ab 50 % runter.
+          default: true
+          selector:
+            boolean: {}
+        bounce:
+          name: Richtungsumkehr an den Grenzen
+          description: >-
+            Ein: Bei 100 % bzw. Mindesthelligkeit kehrt die Richtung um, solange gehalten wird.
+            Aus: Das Dimmen stoppt an der Grenze.
+          default: true
+          selector:
+            boolean: {}
+        direction_helper:
+          name: Helfer für die Dimm-Richtung (optional)
+          description: >-
+            Ein input_boolean (an = zuletzt hochgedimmt, aus = zuletzt runtergedimmt). Speichert die
+            Richtung dauerhaft, auch über Neustarts. Leer lassen für automatische Erkennung.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
+
+mode: single
+max_exceeded: silent
+
+triggers:
+  - trigger: state
+    entity_id: !input action_entity
+    not_from:
+      - unavailable
+    not_to:
+      - unavailable
+      - unknown
+      - ""
+
+variables:
+  action_entity: !input action_entity
+  button: !input button
+  light_entity: !input light_entity
+  operating_mode: !input operating_mode
+  step_pct: !input step_pct
+  interval: !input interval
+  dim_transition: !input transition
+  min_pct: !input min_pct
+  max_loops: !input max_loops
+  off_behavior: !input off_behavior
+  remember_direction: !input remember_direction
+  bounce: !input bounce
+  direction_helper: !input direction_helper
+  helper_set: "{{ direction_helper is string and direction_helper.startswith('input_boolean.') }}"
+  raw_action: >-
+    {%- set s = trigger.to_state | default(none) if trigger is defined else none -%}
+    {%- if s is none -%}
+    {%- elif s.domain == 'event' -%}{{ s.attributes.event_type | default('', true) }}
+    {%- else -%}{{ s.state }}
+    {%- endif -%}
+  action_button: >-
+    {%- set r = raw_action | string | lower -%}
+    {%- if r.startswith('left_') or r.startswith('button_1_') -%}1
+    {%- elif r.startswith('right_') or r.startswith('button_2_') -%}2
+    {%- else -%}0
+    {%- endif -%}
+  action_kind: >-
+    {%- set r = raw_action | string | lower -%}
+    {%- if r.endswith('hold_release') -%}hold_release
+    {%- elif r.endswith('release') -%}release
+    {%- elif r.endswith('hold') -%}hold
+    {%- elif r.endswith('press') -%}press
+    {%- else -%}none
+    {%- endif -%}
+
+conditions:
+  - condition: template
+    value_template: "{{ action_button | string == button | string and action_kind != 'none' }}"
+
+actions:
+  - choose:
+      # ---------- A: Kippschalter – umschalten ----------
+      - conditions:
+          - condition: template
+            value_template: "{{ operating_mode == 'rocker_toggle' and action_kind == 'press' }}"
+        sequence:
+          - action: light.toggle
+            target:
+              entity_id: !input light_entity
+
+      # ---------- A: Kippschalter – fest Ein ----------
+      - conditions:
+          - condition: template
+            value_template: "{{ operating_mode == 'rocker_fixed' and action_kind == 'press' }}"
+        sequence:
+          - action: light.turn_on
+            target:
+              entity_id: !input light_entity
+
+      # ---------- A: Kippschalter – fest Aus ----------
+      - conditions:
+          - condition: template
+            value_template: "{{ operating_mode == 'rocker_fixed' and action_kind in ['release', 'hold_release'] }}"
+        sequence:
+          - action: light.turn_off
+            target:
+              entity_id: !input light_entity
+
+      # ---------- B + C: kurzer Tastendruck = toggle ----------
+      - conditions:
+          - condition: template
+            value_template: "{{ operating_mode in ['pushbutton_toggle', 'pushbutton_dim'] and action_kind == 'release' }}"
+        sequence:
+          - action: light.toggle
+            target:
+              entity_id: !input light_entity
+
+      # ---------- C: Halten = stufenlos dimmen ----------
+      - conditions:
+          - condition: template
+            value_template: "{{ operating_mode == 'pushbutton_dim' and action_kind == 'hold' }}"
+        sequence:
+          - variables:
+              light_was_on: "{{ is_state(light_entity, 'on') }}"
+              start_pct: >-
+                {%- if is_state(light_entity, 'on') -%}
+                {{ ((state_attr(light_entity, 'brightness') | int(255)) / 2.55) | round(0) | int }}
+                {%- else -%}0{%- endif -%}
+
+          # Verhalten, wenn das Licht aus ist
+          - if:
+              - condition: template
+                value_template: "{{ not light_was_on }}"
+            then:
+              - choose:
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ off_behavior == 'last' }}"
+                    sequence:
+                      - action: light.turn_on
+                        target:
+                          entity_id: !input light_entity
+                      - stop: Licht mit letzter Helligkeit eingeschaltet
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ off_behavior == 'full' }}"
+                    sequence:
+                      - action: light.turn_on
+                        target:
+                          entity_id: !input light_entity
+                        data:
+                          brightness_pct: 100
+                      - stop: Licht mit voller Helligkeit eingeschaltet
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ off_behavior == 'min_up' }}"
+                    sequence:
+                      - action: light.turn_on
+                        target:
+                          entity_id: !input light_entity
+                        data:
+                          brightness_pct: "{{ min_pct | int }}"
+                default:
+                  - stop: Licht ist aus – langes Drücken wird ignoriert
+
+          # Startwerte
+          - variables:
+              level: >-
+                {%- if light_was_on -%}{{ [[start_pct | int, min_pct | int] | max, 100] | min }}
+                {%- else -%}{{ min_pct | int }}
+                {%- endif -%}
+          - variables:
+              dir_up: >-
+                {%- if not light_was_on -%}{{ true }}
+                {%- elif level | int >= 100 -%}{{ false }}
+                {%- elif level | int <= min_pct | int -%}{{ true }}
+                {%- elif remember_direction and helper_set and states(direction_helper) in ['on', 'off'] -%}{{ is_state(direction_helper, 'off') }}
+                {%- else -%}{{ level | int < 50 }}
+                {%- endif -%}
+              released: "{{ false }}"
+              limit_reached: "{{ false }}"
+
+          # Dimm-Schleife: läuft bis Loslassen, Grenze (ohne Umkehr), Licht aus oder Timeout
+          - repeat:
+              sequence:
+                - variables:
+                    dir_up: >-
+                      {%- if bounce and dir_up and level | int >= 100 -%}{{ false }}
+                      {%- elif bounce and not dir_up and level | int <= min_pct | int -%}{{ true }}
+                      {%- else -%}{{ dir_up }}
+                      {%- endif -%}
+                - variables:
+                    level: >-
+                      {%- set n = (level | int) + (step_pct | int) if dir_up else (level | int) - (step_pct | int) -%}
+                      {{ [[n, min_pct | int] | max, 100] | min }}
+                - variables:
+                    limit_reached: >-
+                      {{ (dir_up and level | int >= 100) or (not dir_up and level | int <= min_pct | int) }}
+                - action: light.turn_on
+                  target:
+                    entity_id: !input light_entity
+                  data:
+                    brightness_pct: "{{ level | int }}"
+                    transition: "{{ dim_transition | float(0) }}"
+                # Auf Loslassen warten (bricht sofort ab), sonst nach einem Intervall weiter
+                - wait_for_trigger:
+                    - trigger: state
+                      entity_id: !input action_entity
+                      attribute: event_type
+                      to:
+                        - left_press_release
+                        - left_hold_release
+                        - right_press_release
+                        - right_hold_release
+                        - button_1_release
+                        - button_1_press_release
+                        - button_1_hold_release
+                        - button_2_release
+                        - button_2_press_release
+                        - button_2_hold_release
+                    - trigger: state
+                      entity_id: !input action_entity
+                      to:
+                        - left_press_release
+                        - left_hold_release
+                        - right_press_release
+                        - right_hold_release
+                        - button_1_release
+                        - button_1_press_release
+                        - button_1_hold_release
+                        - button_2_release
+                        - button_2_press_release
+                        - button_2_hold_release
+                  timeout: "{{ interval | float(0.4) }}"
+                  continue_on_timeout: true
+                # Losgelassen? Prüft das Warte-Ergebnis UND den aktuellen Zustand der Event-Entität,
+                # damit auch ein Release erkannt wird, das während des Lichtbefehls eintraf.
+                - variables:
+                    released: >-
+                      {%- set ns = namespace(stop=false) -%}
+                      {%- set acts = [] -%}
+                      {%- if wait.trigger is not none and wait.trigger.to_state is defined and wait.trigger.to_state is not none -%}
+                        {%- set ts = wait.trigger.to_state -%}
+                        {%- set acts = acts + [(ts.attributes.event_type | default('', true)) if ts.domain == 'event' else ts.state] -%}
+                      {%- endif -%}
+                      {%- if action_entity.startswith('event.') -%}
+                        {%- set acts = acts + [state_attr(action_entity, 'event_type') | default('', true)] -%}
+                      {%- endif -%}
+                      {%- set prefixes = ['left_', 'button_1_'] if button | string == '1' else ['right_', 'button_2_'] -%}
+                      {%- for a in acts -%}
+                        {%- set r = a | string | lower -%}
+                        {%- if (r.startswith(prefixes[0]) or r.startswith(prefixes[1])) and r.endswith('release') -%}
+                          {%- set ns.stop = true -%}
+                        {%- endif -%}
+                      {%- endfor -%}
+                      {{ ns.stop }}
+              until:
+                - condition: template
+                  value_template: >-
+                    {{ released
+                       or repeat.index >= (max_loops | int)
+                       or (not bounce and limit_reached)
+                       or not is_state(light_entity, 'on') }}
+
+          # Letzte Dimm-Richtung im Helfer speichern
+          - if:
+              - condition: template
+                value_template: "{{ remember_direction and helper_set }}"
+            then:
+              - if:
+                  - condition: template
+                    value_template: "{{ dir_up }}"
+                then:
+                  - action: input_boolean.turn_on
+                    target:
+                      entity_id: "{{ direction_helper }}"
+                else:
+                  - action: input_boolean.turn_off
+                    target:
+                      entity_id: "{{ direction_helper }}"
